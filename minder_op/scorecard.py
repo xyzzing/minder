@@ -20,9 +20,10 @@ Read-only and deterministic: `now` is injectable like
 `minder_op.summary.build_weekly_summary`.
 """
 import time
+from pathlib import Path
 
 from minder_op import capture as capture_mod
-from minder_op import dsh_sessions
+from minder_op import dsh_sessions, mcp_savings
 
 
 def _iso(epoch):
@@ -39,7 +40,8 @@ def _counts(db_path, table):
         return None
 
 
-def build(db_path=None, dsh_root=None, now=None, window_hours=24):
+def build(db_path=None, dsh_root=None, now=None, window_hours=24,
+          events_path=None):
     now = now if now is not None else time.time()
     since = now - max(1, int(window_hours)) * 3600
     report = {"now": now, "window_hours": window_hours,
@@ -65,10 +67,13 @@ def build(db_path=None, dsh_root=None, now=None, window_hours=24):
     sessions = cap["coverage"]["sessions"]
     p50 = [s["hook_p50_ms"] for s in sessions
            if s.get("hook_p50_ms") is not None]
+    ev_path = (Path(events_path) if events_path is not None
+               else Path(cap["state_dir"]) / "events.jsonl")
     report["scores"]["cost"] = {
         "hook_p50_ms": round(sum(p50) / len(p50), 1) if p50 else None,
         "hook_p50_ms_max": max(p50) if p50 else None,
         "sessions_measured": len(sessions),
+        "frontier_savings": mcp_savings.summarize_file(ev_path, since=since),
     }
 
     # --- failures, learning, context ------------------------------------
@@ -306,6 +311,14 @@ def render_text(report):
     lines.append("cost")
     lines.append(f"  hook p50            {_fmt_ms(cost['hook_p50_ms'])} "
                  f"across {cost['sessions_measured']} live session(s)")
+    fs = cost["frontier_savings"]
+    if fs["frontier_savings_ratio"] is None:
+        lines.append("  frontier savings    n/a")
+    else:
+        lines.append(
+            f"  frontier savings    {fs['frontier_savings_ratio']:.1f}x "
+            f"({fs['local_tokens_total']} local / "
+            f"{fs['certificate_tokens_total']} cert, {fs['runs']} run(s))")
     failures = report["scores"]["failures"]
     lines.append("failures")
     lines.append(f"  tool failures       {failures['tool_failures']}")
